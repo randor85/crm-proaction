@@ -407,15 +407,86 @@ function correo_direccion(string $v): array
     return ['', strtolower(trim($v, ' <>'))];
 }
 
+/** Remitentes o dominios que siempre se clasifican mientras no se edite la lista en Sistema → Correos. */
+const CORREOS_SIEMPRE_DEFECTO = "@sii.cl\n@tgr.cl";
+
+/** @return string[] direcciones ("a@b.cl") o dominios ("@b.cl"), en minúsculas */
+function correos_siempre(?string $texto = null): array
+{
+    $texto = mb_strtolower($texto ?? (string)ajuste('correos_remitentes_siempre', CORREOS_SIEMPRE_DEFECTO));
+    $validos = array_filter(preg_split('/[\s,;]+/', $texto), static fn($v) => preg_match('/^[^@]*@[a-z0-9.-]+\.[a-z]{2,}$/', $v));
+    return array_values(array_unique($validos));
+}
+
+/** ¿El remitente está en la lista? Un dominio incluye sus subdominios. */
+function correo_en_lista(string $email, array $lista): bool
+{
+    $email = mb_strtolower($email);
+    $dominio = (string)substr((string)strrchr($email, '@'), 1);
+    foreach ($lista as $v) {
+        if ($v[0] === '@') {
+            $d = substr($v, 1);
+            if ($dominio === $d || str_ends_with($dominio, ".$d")) {
+                return true;
+            }
+        } elseif ($v === $email) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** ¿Es el correo de un contacto, cliente o RUT registrado en el CRM? */
+function correo_conocido(string $email): bool
+{
+    if ($email === '') {
+        return false;
+    }
+    foreach (['contactos', 'clientes', 'empresas'] as $tabla) {
+        if (q_valor("SELECT 1 FROM $tabla WHERE LOWER(email) = ?", [mb_strtolower($email)])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Cadena a la que pertenece un correo. Si alguno de los mensajes anteriores ya se conoce, hereda su
+ * cadena; si no, la identifica el primero de las referencias (o el propio correo si no responde a nada).
+ * @param string[] $refs Message-ID anteriores, del más antiguo al más nuevo
+ * @return array{0: string, 1: string} [hilo_hash, hashes de las referencias separados por espacio]
+ */
+function correo_hilo(string $messageId, array $refs): array
+{
+    $hashes = array_map('bandeja_hash_correo', array_slice($refs, -30));
+    if ($refs && !in_array(bandeja_hash_correo($refs[0]), $hashes, true)) {
+        array_unshift($hashes, bandeja_hash_correo($refs[0]));
+    }
+    foreach (array_reverse($hashes) as $h) {
+        $conocido = q_valor('SELECT hilo_hash FROM bandeja_correos WHERE correo_hash = ? AND hilo_hash IS NOT NULL LIMIT 1', [$h])
+            ?: q_valor('SELECT hilo_hash FROM correos_entrantes WHERE correo_hash = ? AND hilo_hash IS NOT NULL LIMIT 1', [$h]);
+        if ($conocido) {
+            return [(string)$conocido, implode(' ', $hashes)];
+        }
+    }
+    return [$hashes[0] ?? bandeja_hash_correo($messageId), implode(' ', $hashes)];
+}
+
 /** Boletines, avisos automáticos y similares: se guardan sin cuerpo y la rutina los ignora. */
 function correo_es_automatico(array $h, string $email): bool
 {
+    // Los remitentes que el equipo marcó se clasifican siempre
+    if (correo_en_lista($email, correos_siempre())) {
+        return false;
+    }
     $auto = strtolower($h['auto-submitted'] ?? 'no');
     $precedencia = strtolower($h['precedence'] ?? '');
     return ($auto !== '' && $auto !== 'no')
         || in_array($precedencia, ['bulk', 'list', 'junk'], true)
         || isset($h['list-unsubscribe']) || isset($h['list-id'])
-        || preg_match('/^(no-?reply|noreply|mailer-daemon|postmaster|notificaciones?|notifications?|alertas?|boletin|newsletter|info)@/i', $email);
+        // "info@" y similares solo se descartan si no son de alguien registrado en el CRM
+        || (preg_match('/^(no-?reply|noreply|mailer-daemon|postmaster|notificaciones?|notifications?|alertas?|boletin|newsletter|info)@/i', $email)
+            && !correo_conocido($email));
 }
 
 /** Convierte un correo crudo en la fila a guardar. */
@@ -431,7 +502,9 @@ function correo_desde_crudo(string $crudo, ?string $llegada): array
     }
     $fecha = strtotime($h['date'] ?? '') ?: ($llegada ? strtotime($llegada) : false) ?: time();
     $messageId = trim($h['message-id'] ?? '', " <>");
+    preg_match_all('/<([^<>\s]+)>/', ($h['references'] ?? '') . ' ' . ($h['in-reply-to'] ?? ''), $m);
     return [
+        'refs'            => array_values(array_unique($m[1])),
         'message_id'      => mb_substr($messageId !== '' ? $messageId : 'sin-id-' . sha1($crudo), 0, 250),
         'remitente'       => mb_substr(trim($nombre !== '' ? "$nombre <$email>" : $email), 0, 200),
         'remitente_email' => mb_substr($email, 0, 150),
@@ -460,7 +533,10 @@ function correo_guardar(array $c, string $buzon, int $uid): bool
         }
         return false;
     }
+    [$hilo, $referencias] = correo_hilo($c['message_id'], $c['refs'] ?? []);
+    unset($c['refs']);
     insertar('correos_entrantes', $c + [
+        'hilo_hash' => $hilo, 'referencias' => $referencias === '' ? null : $referencias,
         'correo_hash' => $hash, 'buzones' => $buzon, 'uid' => $uid,
         'estado' => $c['automatico'] ? 'ignorado' : 'nuevo', 'creado_en' => ahora(),
     ]);

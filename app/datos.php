@@ -529,3 +529,36 @@ function convertir_en_cliente(int $oportunidadId): array
     }
     return [$clienteId, null];
 }
+
+/* ---------------- Completar tareas (Tareas y Bandeja) ---------------- */
+
+/** Siguiente vencimiento de una tarea recurrente (conserva el día, ajustado a fin de mes). */
+function siguiente_vencimiento(string $fecha, string $recurrencia): ?string
+{
+    $meses = ['mensual' => 1, 'trimestral' => 3, 'semestral' => 6, 'anual' => 12][$recurrencia] ?? 0;
+    if (!$meses) {
+        return null;
+    }
+    $d = new DateTime($fecha);
+    $dia = (int)$d->format('d');
+    $d->modify('first day of this month')->modify("+$meses months");
+    $d->setDate((int)$d->format('Y'), (int)$d->format('m'), min($dia, (int)$d->format('t')));
+    return $d->format('Y-m-d');
+}
+
+/** Marca la tarea como completada y, si es recurrente, crea la siguiente. Devuelve el id nuevo o null. */
+function completar_tarea(array $t): ?int
+{
+    q("UPDATE tareas SET estado = 'completada', completada_en = ?, actualizado_en = ? WHERE id = ?", [ahora(), ahora(), $t['id']]);
+    $siguiente = $t['vencimiento'] ? siguiente_vencimiento($t['vencimiento'], $t['recurrencia']) : null;
+    if (!$siguiente) {
+        return null;
+    }
+    return insertar('tareas', [
+        'titulo' => $t['titulo'], 'descripcion' => $t['descripcion'], 'cliente_id' => $t['cliente_id'],
+        'empresa_id' => $t['empresa_id'], 'oportunidad_id' => $t['oportunidad_id'] ?? null,
+        'responsable_id' => $t['responsable_id'], 'vencimiento' => $siguiente,
+        'estado' => 'pendiente', 'prioridad' => $t['prioridad'], 'recurrencia' => $t['recurrencia'],
+        'creado_por' => (int)usuario_actual()['id'], 'creado_en' => ahora(), 'actualizado_en' => ahora(),
+    ]);
+}

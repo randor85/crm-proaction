@@ -407,6 +407,17 @@ const MIGRACIONES = [
     '2026_10_27_cobro_unico' => [
         'ALTER TABLE cobros ADD COLUMN periodo_unico VARCHAR(7) NULL',
     ],
+
+    // Bandeja: cadenas de correo (para no repetir tareas) y cliente, RUT y contacto reconocidos
+    '2026_12_16_bandeja_hilos' => [
+        'ALTER TABLE correos_entrantes ADD COLUMN hilo_hash CHAR(40) NULL',
+        'ALTER TABLE correos_entrantes ADD COLUMN referencias TEXT NULL',
+        'ALTER TABLE bandeja_correos ADD COLUMN hilo_hash CHAR(40) NULL',
+        'ALTER TABLE bandeja_correos ADD COLUMN cliente_id {INT} NULL',
+        'ALTER TABLE bandeja_correos ADD COLUMN empresa_id {INT} NULL',
+        'ALTER TABLE bandeja_correos ADD COLUMN contacto_id {INT} NULL',
+        'CREATE INDEX idx_bandeja_hilo ON bandeja_correos (hilo_hash)',
+    ],
 ];
 
 function migracion_sql(string $sql): string

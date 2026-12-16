@@ -74,6 +74,13 @@ if ($accion === 'servidor' && es_post()) {
     redirigir($volver);
 }
 
+if ($accion === 'remitentes' && es_post()) {
+    $lista = correos_siempre((string)($_POST['remitentes'] ?? ''));
+    ajuste_guardar('correos_remitentes_siempre', implode("\n", $lista));
+    flash('ok', 'Lista guardada: ' . count($lista) . ' remitente(s) o dominio(s) que siempre se clasifican. Rige para los correos que lleguen desde ahora.');
+    redirigir($volver);
+}
+
 /* ---------- Token de la rutina: se muestra una sola vez ---------- */
 if ($accion === 'token' && es_post()) {
     $token = bin2hex(random_bytes(32));
@@ -192,6 +199,17 @@ layout_inicio('Correos', 'sistema');
             <code>php <?= e(dirname(__DIR__, 2)) ?>/cron_correos.php</code></p>
     </section>
 </div>
+
+<section class="panel">
+    <h2>Remitentes que siempre se clasifican</h2>
+    <p class="tenue">Una dirección o un dominio por línea (p. ej. <code>@sii.cl</code>). Se leen aunque parezcan avisos automáticos o boletines.
+        Los correos <code>info@</code> y similares de contactos o clientes registrados ya se clasifican.</p>
+    <form method="post" action="<?= e(url('correos', ['a' => 'remitentes'])) ?>" class="formulario">
+        <?= csrf_campo() ?>
+        <?= area('remitentes', 'Direcciones y dominios', implode("\n", correos_siempre())) ?>
+        <div class="acciones"><button type="submit" class="secundario">Guardar lista</button></div>
+    </form>
+</section>
 
 <section class="panel">
     <h2>Últimos correos recibidos</h2>

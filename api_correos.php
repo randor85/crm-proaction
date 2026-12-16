@@ -43,13 +43,25 @@ if ($token === '' || !hash_equals($hashConfigurado, hash('sha256', $token))) {
     api_responder(403, ['ok' => false, 'error' => 'Token inválido.']);
 }
 
+/** Lo que ya hay de la misma cadena de correo, para que la rutina no lo vuelva a proponer. */
+function api_hilo(array $c): ?array
+{
+    $v = bandeja_vinculo_hilo($c['hilo_hash'], (string)$c['referencias'], bandeja_hash_correo($c['message_id']));
+    $registros = [];
+    foreach ($v['registros'] as [$tipo, $id]) {
+        $registros["$tipo:$id"] = ['destino_tipo' => $tipo, 'destino_id' => $id, 'titulo' => bandeja_destino_titulo(bandeja_destino($tipo, $id))];
+    }
+    $pendientes = array_map(static fn($f) => ['propuesta_id' => (int)$f['id'], 'tipo' => $f['tipo'], 'titulo' => $f['titulo']], $v['pendientes']);
+    return $registros || $pendientes ? ['registros' => array_values($registros), 'pendientes' => $pendientes] : null;
+}
+
 $metodo = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
 /* ---------- Correos por clasificar ---------- */
 if ($metodo === 'GET') {
     $limite = max(1, min(API_CORREOS_MAX_LOTE, (int)($_GET['limite'] ?? 60)));
     $correos = q_todos(
-        "SELECT id, message_id, buzones, remitente, para, asunto, recibido_en, cuerpo
+        "SELECT id, message_id, buzones, remitente, para, asunto, recibido_en, cuerpo, hilo_hash, referencias
          FROM correos_entrantes WHERE estado = 'nuevo' ORDER BY recibido_en, id LIMIT $limite");
     api_responder(200, [
         'ok'        => true,
@@ -60,6 +72,7 @@ if ($metodo === 'GET') {
             'id' => (int)$c['id'], 'correo_id' => $c['message_id'], 'buzones' => $c['buzones'],
             'remitente' => $c['remitente'], 'para' => $c['para'], 'asunto' => $c['asunto'],
             'recibido_en' => substr((string)$c['recibido_en'], 0, 16), 'cuerpo' => $c['cuerpo'],
+            'hilo' => api_hilo($c),
         ], $correos),
         // Contexto para reconocer clientes, prospectos y al equipo, y lo que ya está registrado en el CRM
         'contexto'  => [
@@ -92,14 +105,14 @@ if ($metodo === 'GET') {
                  WHERE o.etapa NOT IN ('perdida') ORDER BY o.id DESC LIMIT 500")),
             'propuestas_recientes' => bandeja_resumen_para_rutina(),
         ],
-        'guia' => 'Antes de proponer, compare cada tarea, reunión, gestión o prospecto detectado con contexto.tareas, '
-            . 'contexto.gestiones, contexto.oportunidades y contexto.propuestas_recientes (mismo cliente y mismo asunto o hilo). '
-            . 'Si ya existe, NO proponga una nueva: agregue a la propuesta "accion" = "saltar" (el correo no aporta nada nuevo), '
-            . '"complementar" (aporta datos nuevos: ponga el texto en "detalle") o "actualizar" (cambia fecha, estado, prioridad o etapa: '
-            . 'ponga los valores en "cambios", p. ej. {"vencimiento":"2026-10-20","estado":"esperando"}); más "destino_tipo" '
-            . '("tarea", "actividad" u "oportunidad"), "destino_id" (el id del contexto) y "motivo" (una frase). '
-            . 'Si coincide con una propuesta de propuestas_recientes pendiente, use "saltar". Sin coincidencia, "accion" = "nueva" u omítala. '
-            . 'Una tarea no se completa por correo: si el correo indica que se hizo, use "complementar" con esa nota.',
+        'guia' => 'Proponga algo nuevo solo si el correo trae una solicitud explícita, un plazo o un trámite pendiente; ante la duda, no proponga. '
+            . 'Cada correo puede traer "hilo": lo que ya existe de su misma cadena. Si hay hilo y el correo no trae avance, use "accion": "saltar" '
+            . 'o no proponga nada. Si trae avance sobre hilo.registros, use "complementar" o "actualizar" con ese destino y escriba en "detalle" '
+            . 'qué cambió. Si trae avance sobre hilo.pendientes, envíe "propuesta_id" y el "detalle". Solo si es un asunto distinto dentro de '
+            . 'la cadena, agregue "distinta": true. Compare además con contexto.tareas, contexto.gestiones, contexto.oportunidades y '
+            . 'contexto.propuestas_recientes (para sumar a una pendiente, "propuesta_id" es su id; las rechazadas no se vuelven a proponer). '
+            . '"actualizar" lleva los valores en "cambios", p. ej. {"vencimiento":"2026-10-20","estado":"esperando"}. Una tarea no se completa '
+            . 'por correo: si el correo indica que se hizo, use "complementar" con esa nota. Si identifica al cliente, envíe su "cliente_id".',
     ]);
 }
 
@@ -141,6 +154,10 @@ foreach ($propuestas as $i => $p) {
         'asunto'      => $c['asunto'],
         'recibido_en' => $c['recibido_en'],
         'buzones'     => $c['buzones'],
+        // Los pone el servidor: con ellos se reconoce la cadena y el cliente
+        'hilo_hash'   => $c['hilo_hash'],
+        'referencias' => $c['referencias'],
+        'cuerpo'      => $c['cuerpo'],
         'responsable_email' => ($p['responsable_email'] ?? '') ?: (count($buzones) === 1 ? reset($buzones) : ''),
     ]);
 }

@@ -20,13 +20,13 @@ function bandeja_int($valor): ?int
  * @return array{0:string,1:int,2:string} [tipo creado, id creado, mensaje]
  * @throws InvalidArgumentException con un mensaje para el usuario si falta algún dato
  */
-function bandeja_crear(string $como, int $uid): array
+function bandeja_crear(string $como, int $uid, string $origen = ''): array
 {
     $titulo = trim(entrada('titulo'));
     if ($titulo === '') {
         throw new InvalidArgumentException('El título es obligatorio.');
     }
-    $detalle = nulo_si_vacio(entrada('detalle'));
+    $detalle = nulo_si_vacio(trim(entrada('detalle') . "\n\n" . $origen));
     $responsable = entrada_int('responsable_id') ?? $uid;
     $clienteId = entrada_int('cliente_id');
     $empresaId = entrada_int('empresa_id');
@@ -158,7 +158,7 @@ if ($accion === 'aprobar' && es_post() && $id) {
             flash('aviso', 'Esa propuesta ya fue revisada por alguien más.');
             redirigir(url('bandeja'));
         }
-        [$creadoTipo, $creadoId, $mensaje] = bandeja_crear($como, $uid);
+        [$creadoTipo, $creadoId, $mensaje] = bandeja_crear($como, $uid, bandeja_origen($p));
         q('UPDATE bandeja_correos SET creado_tipo = ?, creado_id = ? WHERE id = ?', [$creadoTipo, $creadoId, $id]);
         $pdo->commit();
     } catch (InvalidArgumentException $ex) {
@@ -197,7 +197,7 @@ if ($accion === 'aplicar' && es_post() && $id) {
             redirigir(url('bandeja'));
         }
         $mensaje = bandeja_aplicar_a_existente($p, (string)$p['destino_tipo'], (int)$p['destino_id'], [
-            'nota' => entrada('nota'), 'estado' => entrada('estado'), 'vencimiento' => entrada('vencimiento'),
+            'nota' => entrada('nota'), 'completar' => entrada('completar'), 'estado' => entrada('estado'), 'vencimiento' => entrada('vencimiento'),
             'prioridad' => entrada('prioridad'), 'etapa' => entrada('etapa'),
         ]);
         q('UPDATE bandeja_correos SET creado_tipo = ?, creado_id = ? WHERE id = ?', [$p['destino_tipo'], (int)$p['destino_id'], $id]);
@@ -245,7 +245,13 @@ if ($accion === 'revisar' && $id) {
     }
     $como = isset(TIPOS_BANDEJA[entrada('como')]) ? entrada('como') : $p['tipo'];
     $fechaEvento = $p['fecha_evento'];
-    $clienteSugerido = bandeja_cliente_sugerido($p['cliente_texto']);
+    // Las propuestas anteriores a este reconocimiento se identifican al abrirlas
+    $identidad = $p['cliente_id'] || $p['empresa_id'] || $p['contacto_id']
+        ? $p : bandeja_identificar($p);
+    // Extractos de la cadena (se guardan 14 días), del más nuevo al más antiguo
+    $extractos = q_todos(
+        'SELECT remitente, recibido_en, cuerpo FROM correos_entrantes WHERE (correo_hash = ? OR hilo_hash = ?) AND cuerpo IS NOT NULL
+         ORDER BY recibido_en DESC LIMIT 4', [$p['correo_hash'], $p['hilo_hash'] ?: $p['correo_hash']]);
     $responsableSugerido = bandeja_usuario_sugerido($p['responsable_email']) ?? $uid;
     $detalleInicial = (string)($p['detalle'] ?? '');
     if (in_array($como, ['reunion', 'gestion'], true) && ($p['contacto_nombre'] || $p['contacto_email'])) {
@@ -268,6 +274,10 @@ if ($accion === 'revisar' && $id) {
             <strong>Confianza de la detección:</strong> <?= e(CONFIANZAS_BANDEJA[$p['confianza']] ?? $p['confianza']) ?>
             <?php if ($p['cliente_texto']): ?><br><strong>Cliente o empresa mencionados:</strong> <?= e($p['cliente_texto']) ?><?php endif; ?>
         </p>
+        <?php foreach ($extractos as $x): ?>
+            <p><small class="tenue"><?= e($x['remitente']) ?> · <?= e(fecha($x['recibido_en'], true)) ?></small><br>
+                <?= nl2br(e($x['cuerpo'])) ?></p>
+        <?php endforeach; ?>
     </section>
 
     <?php
@@ -279,7 +289,8 @@ if ($accion === 'revisar' && $id) {
         $esDuplicado = $p['accion'] === 'nueva';
         ?>
     <section class="panel" style="border-left:4px solid #b45309">
-        <h2><?= $esDuplicado ? 'Posible duplicado: ya existe ' : 'Ya existe ' ?>una <?= e($dNombre) ?> parecida</h2>
+        <h2><?= $esDuplicado ? 'Posible duplicado: ya existe una ' . e($dNombre) . ' parecida'
+            : 'Avance en ' . ($p['destino_tipo'] === 'oportunidad' ? 'el ' : 'la ') . e($dNombre) . ' «' . e(bandeja_destino_titulo($existente)) . '»' ?></h2>
         <p><a href="<?= e(url($dRuta, ['a' => $dAccion, 'id' => $existente['id']])) ?>" target="_blank" rel="noopener"><strong><?= e(bandeja_destino_titulo($existente)) ?></strong></a>
             <?php if (isset($existente['estado'])): ?> · <?= e(ESTADOS_TAREA[$existente['estado']] ?? $existente['estado']) ?><?php endif; ?>
             <?php if (!empty($existente['vencimiento'])): ?> · vence <?= e(fecha($existente['vencimiento'])) ?><?php endif; ?>
@@ -298,8 +309,12 @@ if ($accion === 'revisar' && $id) {
                     }
                     ?></div>
             <?php endforeach; ?>
-            <div class="completo acciones"><button type="submit">Aplicar a la <?= e($dNombre) ?> existente</button>
-                <span class="tenue">Si no es lo mismo, cree una nueva más abajo.</span></div>
+            <?php if ($p['destino_tipo'] === 'tarea' && $existente['estado'] !== 'completada'): ?>
+                <div class="completo"><label class="check"><input type="checkbox" name="completar" value="1"> Marcar la tarea como hecha</label></div>
+            <?php endif; ?>
+            <div class="completo acciones"><button type="submit">Aplicar a lo existente</button>
+                <button type="submit" class="secundario" formaction="<?= e(url('bandeja', ['a' => 'rechazar', 'id' => $id])) ?>">Ignorar</button>
+                <span class="tenue">Si es otro asunto, créelo más abajo.</span></div>
         </form>
     </section>
     <?php endif; ?>
@@ -330,8 +345,8 @@ if ($accion === 'revisar' && $id) {
             <div><?= campo('fecha', 'Fecha y hora', date('Y-m-d\TH:i', strtotime($fechaEvento ?: 'now')), 'datetime-local', 'required') ?></div>
         <?php endif; ?>
 
-        <div><?= selector('cliente_id', 'Cliente', opciones_clientes(), $clienteSugerido ?? '') ?></div>
-        <div><?= selector_empresa('empresa_id', 'RUT / Empresa', '') ?></div>
+        <div><?= selector('cliente_id', 'Cliente', opciones_clientes(), $identidad['cliente_id'] ?? '') ?></div>
+        <div><?= selector_empresa('empresa_id', 'RUT / Empresa', $identidad['empresa_id'] ?? '') ?></div>
         <div><?= selector('responsable_id', $como === 'reunion' || $como === 'gestion' ? 'Asignada a' : 'Responsable', opciones_usuarios(), $responsableSugerido, false) ?></div>
 
         <?php if ($como === 'prospecto'): ?>
@@ -342,7 +357,7 @@ if ($accion === 'revisar' && $id) {
             <div><?= campo('nuevo_contacto_rol', 'Cargo o rol del contacto', '', 'text', 'maxlength="100"') ?></div>
             <div><?= campo('nuevo_contacto_telefono', 'Teléfono del contacto', '', 'text', 'maxlength="50"') ?></div>
         <?php elseif ($como !== 'tarea'): ?>
-            <div><?= selector('contacto_id', 'Contacto', opciones_contactos(), '') ?></div>
+            <div><?= selector('contacto_id', 'Contacto', opciones_contactos(), $identidad['contacto_id'] ?? '') ?></div>
             <div class="completo"><label class="check"><input type="checkbox" name="completada" value="1"> Ya ocurrió (marcar como completada)</label></div>
         <?php endif; ?>
 
